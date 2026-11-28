@@ -16,6 +16,7 @@ import argparse
 import base64
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -26,7 +27,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 GH_FALLBACKS = [
     r"C:\Program Files\GitHub CLI\gh.exe",
@@ -42,9 +43,11 @@ BIG_FILE = 1_000_000
 
 LEVEL_ORDER = {"ok": 0, "note": 1, "warn": 2, "fail": 3}
 
-MD_LINK = re.compile(r"!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+\"[^\"]*\")?\s*\)")
+MD_LINK = re.compile(
+    r"!?\[[^\]]*\]\(\s*(?:<([^>\s]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+\"[^\"]*\")?\s*\)"
+)
 BARE_URL = re.compile(r"https?://[^\s<>)\"']+")
-FENCED_CODE = re.compile(r"^```.*?^```", re.S | re.M)
+FENCED_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 INLINE_CODE = re.compile(r"`[^`\n]*`")
 
 
@@ -155,12 +158,66 @@ def readme_text(readme: dict | None) -> str:
 
 
 def strip_code(text: str) -> str:
-    """Blank out fenced blocks and inline code so examples are not link-checked."""
-    def blank_block(match: re.Match) -> str:
-        return "\n" * match.group(0).count("\n")
+    """Blank out fenced, indented, and inline code so examples are not link-checked."""
+    out: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    in_indented = False
+    prev_blank = True
 
-    text = FENCED_CODE.sub(blank_block, text)
-    return INLINE_CODE.sub(lambda match: " " * len(match.group(0)), text)
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        nl = line[len(body) :]
+
+        if fence_char is not None:
+            close_pat = rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$"
+            if re.match(close_pat, body):
+                fence_char = None
+                fence_len = 0
+            out.append(nl)
+            prev_blank = False
+            continue
+
+        open_m = FENCED_OPEN.match(body)
+        if open_m:
+            marker = open_m.group(1)
+            info = open_m.group(2)
+            if marker[0] == "~" or "`" not in info:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                in_indented = False
+                prev_blank = False
+                out.append(nl)
+                continue
+
+        if body.strip() == "":
+            prev_blank = True
+            out.append(line)
+            continue
+
+        if (body.startswith("    ") or body.startswith("\t")) and (prev_blank or in_indented):
+            in_indented = True
+            prev_blank = False
+            out.append(nl)
+            continue
+
+        in_indented = False
+        prev_blank = False
+        cleaned = INLINE_CODE.sub(lambda match: " " * len(match.group(0)), body)
+        out.append(cleaned + nl)
+
+    return "".join(out)
+
+
+def _blank_preserving_newlines(match: re.Match) -> str:
+    return "".join("\n" if ch == "\n" else " " for ch in match.group(0))
+
+
+def _trim_bare_url(raw: str) -> str:
+    url = raw.rstrip(".,;:!*_~")
+    while url.endswith(")") and url.count(")") > url.count("("):
+        url = url[:-1]
+    return url
 
 
 def extract_links(text: str) -> list[dict]:
@@ -173,9 +230,15 @@ def extract_links(text: str) -> list[dict]:
     text = strip_code(text)
     hits: list[tuple[int, str]] = []
     for match in MD_LINK.finditer(text):
-        hits.append((match.start(), match.group(1).strip()))
-    for match in BARE_URL.finditer(text):
-        hits.append((match.start(), match.group(0).rstrip(".,;:")))
+        raw_url = (match.group(1) or match.group(2) or "").strip()
+        if raw_url:
+            hits.append((match.start(), raw_url))
+
+    bare_source = MD_LINK.sub(_blank_preserving_newlines, text)
+    for match in BARE_URL.finditer(bare_source):
+        url = _trim_bare_url(match.group(0))
+        if url:
+            hits.append((match.start(), url))
 
     seen: dict[str, int] = {}
     for start, url in sorted(hits):
@@ -192,10 +255,15 @@ def relative_exists(url: str, paths: set[str]) -> bool:
     raw = url.split("#", 1)[0].split("?", 1)[0]
     if not raw:
         return True  # pure anchor
-    raw = urllib.parse.unquote(raw).lstrip("./")
-    if raw.endswith("/"):
-        raw = raw.rstrip("/")
-    return raw in paths
+    raw = urllib.parse.unquote(raw).replace("\\", "/")
+    if raw.startswith("/"):
+        raw = raw.lstrip("/")
+    if not raw:
+        return True
+    norm = posixpath.normpath(raw)
+    if norm in ("", ".") or norm == ".." or norm.startswith("../"):
+        return False
+    return norm in paths
 
 
 def fetch_status(url: str) -> int | None:
@@ -210,7 +278,7 @@ def fetch_status(url: str) -> int | None:
             return None
 
     status = once("HEAD")
-    if status in (403, 405, 501):
+    if status != 429 and (status is None or status >= 400):
         status = once("GET")
     return status
 
@@ -364,14 +432,19 @@ def check_big_files(tree: dict | None) -> list[dict]:
 
 # --------------------------------------------------------------------- audit
 
-def summary_line(repo: dict, findings: list[dict]) -> str:
+def _summary_parts(repo: dict, findings: list[dict]) -> tuple[int, str, str]:
     by_kind = {item["kind"]: item for item in findings}
     ci = by_kind.get("ci")
     release = by_kind.get("release")
     ci_text = "no CI" if not ci else ci["message"]
     release_text = "no release" if not release else release["message"]
     topics = len(repo.get("topics") or [])
-    return f"{topics:>2} topics   {ci_text:<14}   {release_text}"
+    return topics, ci_text, release_text
+
+
+def summary_line(repo: dict, findings: list[dict], ci_width: int = 14) -> str:
+    topics, ci_text, release_text = _summary_parts(repo, findings)
+    return f"{topics:>2} topics   {ci_text:<{ci_width}}   {release_text}"
 
 
 def audit_repo(repo: dict, check_external: bool = True, gh: str | None = None) -> dict:
@@ -383,7 +456,8 @@ def audit_repo(repo: dict, check_external: bool = True, gh: str | None = None) -
     readme = api(f"repos/{full}/readme", allow_404=True, gh=gh)
     findings += check_readme(readme)
 
-    tree = api(f"repos/{full}/git/trees/{branch}?recursive=1", allow_404=True, gh=gh)
+    quoted_branch = urllib.parse.quote(branch, safe="")
+    tree = api(f"repos/{full}/git/trees/{quoted_branch}?recursive=1", allow_404=True, gh=gh)
     findings += check_big_files(tree)
 
     if readme:
@@ -399,13 +473,15 @@ def audit_repo(repo: dict, check_external: bool = True, gh: str | None = None) -
     findings += check_release(release, repo.get("pushed_at"))
     findings += check_activity(repo.get("pushed_at"))
 
+    topics, ci_text, release_text = _summary_parts(repo, findings)
     return {
         "repo": full,
         "name": full.split("/")[-1],
         "description": repo.get("description") or "",
-        "topics": len(repo.get("topics") or []),
+        "topics": topics,
         "status": worst(findings),
         "summary": summary_line(repo, findings),
+        "summary_parts": {"topics": topics, "ci": ci_text, "release": release_text},
         "findings": findings,
     }
 
@@ -415,11 +491,21 @@ def audit_repo(repo: dict, check_external: bool = True, gh: str | None = None) -
 def render(report: dict) -> str:
     repos = report["repos"]
     width = max((len(item["name"]) for item in repos), default=4)
+    ci_width = max(
+        (len(item["summary_parts"]["ci"]) for item in repos if isinstance(item.get("summary_parts"), dict)),
+        default=14,
+    )
+    ci_width = max(14, ci_width)
     lines = [f"repofresh {__version__}", f"{len(repos)} repos", ""]
 
     for item in repos:
         status = item["status"].upper()
-        lines.append(f'  {item["name"].ljust(width)}  {status.ljust(4)}  {item["summary"]}')
+        parts = item.get("summary_parts")
+        if isinstance(parts, dict):
+            summary = f'{parts["topics"]:>2} topics   {parts["ci"]:<{ci_width}}   {parts["release"]}'
+        else:
+            summary = item["summary"]
+        lines.append(f'  {item["name"].ljust(width)}  {status.ljust(4)}  {summary}')
 
     problems = [item for item in repos if item["status"] in ("warn", "fail")]
     if problems:

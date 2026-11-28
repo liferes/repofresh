@@ -40,6 +40,17 @@ class TestExtractLinks(unittest.TestCase):
         text = "![demo](docs/demo.png)"
         self.assertEqual(repofresh.extract_links(text)[0]["url"], "docs/demo.png")
 
+    def test_parentheses_in_markdown_link_and_emphasis_on_bare_url(self):
+        text = "See [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) and **https://example.com/x**!"
+        urls = [l["url"] for l in repofresh.extract_links(text)]
+        self.assertEqual(urls, ["https://en.wikipedia.org/wiki/Foo_(bar)", "https://example.com/x"])
+
+    def test_unclosed_fence_and_indented_code_block_are_skipped(self):
+        indented = "Intro:\n\n    curl https://example.com/indented\n\nAfter\n"
+        self.assertEqual(repofresh.extract_links(indented), [])
+        unclosed = "```bash\nhttps://example.com/unclosed\n"
+        self.assertEqual(repofresh.extract_links(unclosed), [])
+
 
 class TestRelative(unittest.TestCase):
     def test_relative_detection(self):
@@ -48,11 +59,12 @@ class TestRelative(unittest.TestCase):
         self.assertFalse(repofresh.is_relative("//example.com/x"))
 
     def test_anchor_and_query_are_ignored(self):
-        paths = {"docs/x.md"}
+        paths = {"docs/x.md", "README.md"}
         self.assertTrue(repofresh.relative_exists("docs/x.md#section", paths))
         self.assertTrue(repofresh.relative_exists("./docs/x.md?raw=1", paths))
         self.assertTrue(repofresh.relative_exists("#top", paths))
         self.assertFalse(repofresh.relative_exists("docs/gone.md", paths))
+        self.assertFalse(repofresh.relative_exists("../README.md", paths))
 
 
 class TestLinks(unittest.TestCase):
@@ -217,6 +229,79 @@ class TestRender(unittest.TestCase):
         report = self.report(status="ok")
         report["repos"][0]["findings"] = []
         self.assertEqual(repofresh.render_fixes(report), "nothing to fix")
+
+    def test_summary_columns_stay_aligned_for_long_ci_status(self):
+        report = {
+            "login": "liferes",
+            "repos": [
+                {
+                    "repo": "liferes/a",
+                    "name": "alpha",
+                    "description": "",
+                    "topics": 4,
+                    "status": "fail",
+                    "summary": "",
+                    "summary_parts": {"topics": 4, "ci": "CI failing (failure)", "release": "no release"},
+                    "findings": [finding("fail", "CI failing (failure)", None, "ci")],
+                },
+                {
+                    "repo": "liferes/b",
+                    "name": "beta",
+                    "description": "",
+                    "topics": 5,
+                    "status": "ok",
+                    "summary": "",
+                    "summary_parts": {"topics": 5, "ci": "CI green", "release": "no release"},
+                    "findings": [finding("ok", "CI green", None, "ci")],
+                },
+            ],
+        }
+        lines = [l for l in repofresh.render(report).splitlines() if "topics" in l]
+        self.assertEqual(lines[0].index("no release"), lines[1].index("no release"))
+
+
+class TestNetworkAndBranchFixes(unittest.TestCase):
+    def test_fetch_status_retries_get_on_head_404(self):
+        import io
+        import urllib.error
+        from unittest import mock
+
+        class FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        calls = []
+
+        def fake_urlopen(req, timeout=6):
+            calls.append(req.get_method())
+            if req.get_method() == "HEAD":
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO())
+            return FakeResp()
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            self.assertEqual(repofresh.fetch_status("https://example.com/ok"), 200)
+        self.assertEqual(calls, ["HEAD", "GET"])
+
+    def test_audit_repo_encodes_branch_with_slash(self):
+        import base64
+        from unittest import mock
+
+        seen_paths = []
+
+        def fake_api(path, allow_404=False, gh=None):
+            seen_paths.append(path)
+            if path.endswith("/readme"):
+                return {"size": 600, "content": base64.b64encode(b"[doc](docs/a.md)\n").decode()}
+            if "git/trees/" in path:
+                return {"tree": [{"type": "blob", "path": "docs/a.md", "size": 10}]}
+            return None
+
+        repo = {"full_name": "liferes/x", "default_branch": "main/extra", "topics": ["a", "b", "c"], "license": {"spdx_id": "MIT"}, "description": "d"}
+        with mock.patch.object(repofresh, "api", side_effect=fake_api):
+            res = repofresh.audit_repo(repo, check_external=False)
+        self.assertTrue(any("git/trees/main%2Fextra?recursive=1" in p for p in seen_paths))
+        self.assertFalse(any("missing relative link" in f["message"] for f in res["findings"]))
 
 
 if __name__ == "__main__":

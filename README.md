@@ -65,7 +65,7 @@ job: it goes red the day a link dies.
 ## What it looks like
 
 ```
-repofresh 1.0.0
+repofresh 1.1.0
 5 repos
 
   snapfind      WARN   0 topics   no CI workflow   no releases
@@ -106,8 +106,10 @@ prints; every fix is a command you run yourself.
 python -m unittest -v
 ```
 
-36 tests, standard library only, no network. The link checker takes an injected
+41 tests, standard library only, no network. The link checker takes an injected
 fetcher, so 404 and rate-limit paths are tested without touching the internet.
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
 
