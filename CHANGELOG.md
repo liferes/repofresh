@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 (2026-11-29)
 
 - Relative README links resolve from the README's own folder, so `docs/README.md` linking `../foo.py` no longer warns about a missing file.
 - A truncated tree listing produces a note instead of "missing relative link" warnings for files it did not list.

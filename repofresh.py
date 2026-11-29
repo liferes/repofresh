@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """repofresh - audit your GitHub repos for the things visitors notice.
 
-Zero dependencies. Standard library only. Uses the GitHub CLI for the API.
+Zero dependencies; standard library only, and the GitHub CLI for the API.
 
-    repofresh                 every repo you own
+    repofresh                     every repo you own
     repofresh liferes/envcheck    one repo
-    repofresh --json          machine-readable
-    repofresh --fix           only the fix lines
-    repofresh --no-links      skip external link checks (fast, offline-ish)
+    repofresh --json              machine-readable
+    repofresh --fix               only the fix lines
+    repofresh --no-links          skip external link checks (fast, offline-ish)
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 GH_FALLBACKS = [
     r"C:\Program Files\GitHub CLI\gh.exe",

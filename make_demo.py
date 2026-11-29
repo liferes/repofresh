@@ -1,9 +1,10 @@
 """Render docs/demo.png for repofresh.
 
-Draws a captured run on a Consolas grid inside a dark rounded panel.
-Not a screen capture: no window chrome, no desktop, reproducible.
+Draws a captured run on a Consolas grid inside a dark rounded panel, with no
+window chrome and no desktop behind it, so the same input redraws the same
+image.
 
-    python make_repofresh_demo.py
+    python make_demo.py
 """
 
 from __future__ import annotations

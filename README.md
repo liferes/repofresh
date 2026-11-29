@@ -4,13 +4,13 @@
 ![python](https://img.shields.io/badge/python-3.9%2B-blue)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Your repos are fine. They are just not finished. Missing topics, a dead link on
-line 42, no release since last year, a 2 MB GIF in the tree. repofresh checks
-every repo you own and prints the exact command that fixes each thing.
+Your repos are fine, just not finished. Missing topics, a dead link on line 42,
+no release since last year, a 2 MB GIF in the tree. repofresh checks every repo
+you own and prints the exact command that fixes each thing.
 
 <img src="docs/demo.png" width="880" alt="repofresh reporting one repo with three warnings and the fix for each">
 
-No install · no dependencies · uses the `gh` you already logged in with
+No install, no dependencies, and it uses the `gh` you already logged in with
 
 ## Run it
 
@@ -85,8 +85,8 @@ repofresh 1.1.0
   3 warning(s), 0 failure(s)
 ```
 
-`NOTE` means "nothing to do, but here is a fact". `WARN` means "a visitor
-notices this". `FAIL` means "the repo page is broken or unreadable".
+`NOTE` is a fact worth knowing and nothing more. A `WARN` is something a visitor
+notices, and `FAIL` means the repo page is broken or unreadable.
 
 ## Requirements
 
@@ -106,7 +106,7 @@ prints; every fix is a command you run yourself.
 python -m unittest -v
 ```
 
-41 tests, standard library only, no network. The link checker takes an injected
+45 tests, standard library only, no network. The link checker takes an injected
 fetcher, so 404 and rate-limit paths are tested without touching the internet.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.
