@@ -45,6 +45,10 @@ class TestExtractLinks(unittest.TestCase):
         urls = [l["url"] for l in repofresh.extract_links(text)]
         self.assertEqual(urls, ["https://en.wikipedia.org/wiki/Foo_(bar)", "https://example.com/x"])
 
+    def test_angle_bracket_link_with_a_space_is_extracted(self):
+        text = "[doc](<docs/My File.md>)"
+        self.assertEqual([l["url"] for l in repofresh.extract_links(text)], ["docs/My File.md"])
+
     def test_unclosed_fence_and_indented_code_block_are_skipped(self):
         indented = "Intro:\n\n    curl https://example.com/indented\n\nAfter\n"
         self.assertEqual(repofresh.extract_links(indented), [])
@@ -302,6 +306,77 @@ class TestNetworkAndBranchFixes(unittest.TestCase):
             res = repofresh.audit_repo(repo, check_external=False)
         self.assertTrue(any("git/trees/main%2Fextra?recursive=1" in p for p in seen_paths))
         self.assertFalse(any("missing relative link" in f["message"] for f in res["findings"]))
+
+    def test_relative_links_resolve_from_the_readme_folder(self):
+        import base64
+        from unittest import mock
+
+        def fake_api(path, allow_404=False, gh=None):
+            if path.endswith("/readme"):
+                return {
+                    "size": 600,
+                    "path": "docs/README.md",
+                    "content": base64.b64encode(b"[up](../foo.py)\n[here](sibling.md)\n").decode(),
+                }
+            if "git/trees/" in path:
+                return {
+                    "tree": [
+                        {"type": "blob", "path": "foo.py", "size": 10},
+                        {"type": "blob", "path": "docs/README.md", "size": 600},
+                        {"type": "blob", "path": "docs/sibling.md", "size": 10},
+                    ]
+                }
+            return None
+
+        repo = {"full_name": "liferes/x", "default_branch": "main", "topics": ["a", "b", "c"], "license": {"spdx_id": "MIT"}, "description": "d"}
+        with mock.patch.object(repofresh, "api", side_effect=fake_api):
+            res = repofresh.audit_repo(repo, check_external=False)
+        self.assertFalse(any("missing relative link" in f["message"] for f in res["findings"]))
+
+    def test_truncated_tree_does_not_claim_missing_relative_links(self):
+        import base64
+        from unittest import mock
+
+        def fake_api(path, allow_404=False, gh=None):
+            if path.endswith("/readme"):
+                return {
+                    "size": 600,
+                    "path": "README.md",
+                    "content": base64.b64encode(b"[docs](docs/deep/a.md)\n").decode(),
+                }
+            if "git/trees/" in path:
+                return {"tree": [{"type": "blob", "path": "README.md", "size": 600}], "truncated": True}
+            return None
+
+        repo = {"full_name": "liferes/big", "default_branch": "main", "topics": ["a", "b", "c"], "license": {"spdx_id": "MIT"}, "description": "d"}
+        with mock.patch.object(repofresh, "api", side_effect=fake_api):
+            res = repofresh.audit_repo(repo, check_external=False)
+        self.assertFalse(any("missing relative link" in f["message"] for f in res["findings"]))
+        self.assertTrue(any("truncated" in f["message"] for f in res["findings"]))
+
+    def test_api_decodes_utf8_on_a_cp1252_machine(self):
+        import locale
+        import subprocess
+        import sys
+        from unittest import mock
+
+        payload = '{"description":"\U0001F30D"}'.encode("utf-8")
+        script = "import sys; sys.stdout.buffer.write(%r)" % payload
+        real_run = subprocess.run
+
+        def fake_run(command, **kwargs):
+            return real_run([sys.executable, "-c", script], **kwargs)
+
+        if hasattr(locale, "getencoding"):
+            locale_patch = mock.patch.object(locale, "getencoding", return_value="cp1252")
+        else:
+            locale_patch = mock.patch.object(
+                locale, "getpreferredencoding", return_value="cp1252"
+            )
+
+        with mock.patch.object(repofresh.subprocess, "run", side_effect=fake_run), locale_patch:
+            data = repofresh.api("repos/x/y")
+        self.assertEqual(data["description"], "\U0001F30D")
 
 
 if __name__ == "__main__":

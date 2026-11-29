@@ -44,7 +44,7 @@ BIG_FILE = 1_000_000
 LEVEL_ORDER = {"ok": 0, "note": 1, "warn": 2, "fail": 3}
 
 MD_LINK = re.compile(
-    r"!?\[[^\]]*\]\(\s*(?:<([^>\s]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+\"[^\"]*\")?\s*\)"
+    r"!?\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+\"[^\"]*\")?\s*\)"
 )
 BARE_URL = re.compile(r"https?://[^\s<>)\"']+")
 FENCED_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -101,7 +101,14 @@ def gh_path() -> str | None:
 def api(path: str, allow_404: bool = False, gh: str | None = None):
     command = [gh or "gh", "api", path]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=45)
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=45,
+        )
     except FileNotFoundError:
         raise GhError("gh is not installed - https://cli.github.com")
     except subprocess.TimeoutExpired:
@@ -251,13 +258,21 @@ def is_relative(url: str) -> bool:
     return not re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", url, re.I)
 
 
-def relative_exists(url: str, paths: set[str]) -> bool:
+def relative_exists(url: str, paths: set[str], base: str = "") -> bool:
+    """True when the link points at a file in the tree.
+
+    `base` is the folder the README lives in, so links inside .github/README.md
+    or docs/README.md resolve from there. A link starting with / is always
+    repo-root relative.
+    """
     raw = url.split("#", 1)[0].split("?", 1)[0]
     if not raw:
         return True  # pure anchor
     raw = urllib.parse.unquote(raw).replace("\\", "/")
     if raw.startswith("/"):
         raw = raw.lstrip("/")
+    elif base:
+        raw = posixpath.join(base, raw)
     if not raw:
         return True
     norm = posixpath.normpath(raw)
@@ -288,6 +303,8 @@ def check_links(
     paths: set[str],
     external: bool = True,
     fetcher=fetch_status,
+    base: str = "",
+    paths_complete: bool = True,
 ) -> list[dict]:
     findings = []
     relative = []
@@ -304,8 +321,19 @@ def check_links(
         else:
             absolute.append(link)
 
+    if relative and not paths_complete:
+        findings.append(
+            finding(
+                "note",
+                "relative links not checked - GitHub truncated the file list",
+                None,
+                "link",
+            )
+        )
+        relative = []
+
     for link in relative[:MAX_LINKS]:
-        if not relative_exists(link["url"], paths):
+        if not relative_exists(link["url"], paths, base):
             findings.append(
                 finding(
                     "warn",
@@ -463,7 +491,13 @@ def audit_repo(repo: dict, check_external: bool = True, gh: str | None = None) -
     if readme:
         text = readme_text(readme)
         paths = {entry["path"] for entry in (tree or {}).get("tree", [])}
-        findings += check_links(extract_links(text), paths, external=check_external)
+        findings += check_links(
+            extract_links(text),
+            paths,
+            external=check_external,
+            base=posixpath.dirname(readme.get("path") or ""),
+            paths_complete=not (tree or {}).get("truncated"),
+        )
 
     workflows = api(f"repos/{full}/contents/.github/workflows", allow_404=True, gh=gh)
     runs = api(f"repos/{full}/actions/runs?per_page=1", allow_404=True, gh=gh)

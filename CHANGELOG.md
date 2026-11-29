@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Relative README links resolve from the README's own folder, so `docs/README.md` linking `../foo.py` no longer warns about a missing file.
+- A truncated tree listing produces a note instead of "missing relative link" warnings for files it did not list.
+- `<angle bracket>` link targets may contain spaces (`[doc](<docs/My File.md>)`), which CommonMark allows.
+- `gh` output is decoded as UTF-8. On a cp1252 Windows machine an emoji in a repo description raised `UnicodeDecodeError` and killed the run.
+
 ## 1.1.0
 
 - URL-encoded default branch names in `repos/{owner}/{repo}/git/trees/{branch}` requests so branches containing `/` (such as `main/extra`) no longer 404 or silently skip link and large-file checks.
